@@ -4,16 +4,16 @@
 <meta charset="utf-8">
 <title>fairy dust ✨</title>
 <style>
-  body { margin:0; overflow:hidden; background:#0b0620; }
-  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); opacity:0.35; }
+  body { margin:0; overflow:hidden; background:#070312; }
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); opacity:0.25; }
   #dust { position:fixed; inset:0; }
-  #msg { position:fixed; bottom:20px; width:100%; text-align:center; color:#ffd9f2; font-family:sans-serif; }
+  #msg { position:fixed; bottom:20px; width:100%; text-align:center; color:#ffe98a; font-family:sans-serif; }
 </style>
 </head>
 <body>
 <video id="cam" playsinline></video>
 <canvas id="dust"></canvas>
-<div id="msg">allow your camera, then wave your hand ✨</div>
+<div id="msg">pinch your fingers to write ✨ cup your hands to form a ball</div>
 
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
@@ -25,63 +25,158 @@ let W, H;
 function resize(){ W = canvas.width = innerWidth; H = canvas.height = innerHeight; }
 addEventListener('resize', resize); resize();
 
+// yellow only. period.
+const COLOURS = ['#ffd700','#ffdf6b','#fff3b0','#f9c74f','#ffe98a'];
+const GLINT = '#fffbe6';
 const particles = [];
-const COLOURS = ['#ffd700','#ffb6e1','#ffffff','#c9a7ff','#ffe9a8']; // <-- tweak me!
+const ball = { x:0, y:0, radius:70, active:false };
+let lastWrite = null;
 
-function spawn(x, y){
-  for(let i = 0; i < 6; i++){            // more = more dust
+function pick(){ return COLOURS[Math.floor(Math.random()*COLOURS.length)]; }
+function dist(a,b){ return Math.hypot(a.x-b.x, a.y-b.y); }
+function toScreen(p){ return { x:(1-p.x)*W, y:p.y*H }; }
+
+// writing dust: tiny, powdered, stays where you put it, fades (never flies)
+function spawnWrite(x, y){
+  particles.push({
+    mode:'write', x:x+(Math.random()-0.5)*3, y:y+(Math.random()-0.5)*3,
+    vx:(Math.random()-0.5)*0.15, vy:(Math.random()-0.5)*0.15-0.04,
+    life:1, decay:0.004+Math.random()*0.003,
+    size:0.7+Math.random()*1.3, glint:Math.random()<0.1, colour:pick(),
+    tw:Math.random()*Math.PI*2
+  });
+}
+
+// ball dust: thick powdered swirl with tangled-lantern glints
+function spawnBall(){
+  for(let i=0;i<14;i++){
     particles.push({
-      x, y,
-      vx: (Math.random()-0.5) * 2,
-      vy: (Math.random()-0.5) * 2 - 0.6, // drifts upwards
-      life: 1,
-      decay: 0.008 + Math.random()*0.012,
-      size: 1.5 + Math.random()*3,
-      colour: COLOURS[Math.floor(Math.random()*COLOURS.length)],
-      angle: Math.random()*Math.PI*2,
-      spin: 0.05 + Math.random()*0.1     // spiral speed
+      mode:'ball',
+      angle:Math.random()*Math.PI*2,
+      frac:Math.sqrt(Math.random()),
+      orbit:0.02+Math.random()*0.05,
+      wobble:Math.random()*Math.PI*2,
+      life:1, decay:0.008+Math.random()*0.012,
+      size:0.6+Math.random()*1.4, glint:Math.random()<0.09, colour:pick(),
+      tw:Math.random()*Math.PI*2
     });
   }
 }
 
 function draw(){
-  ctx.clearRect(0, 0, W, H);
-  for(let i = particles.length-1; i >= 0; i--){
+  ctx.clearRect(0,0,W,H);
+
+  if(ball.active){
+    const g = ctx.createRadialGradient(ball.x,ball.y,0,ball.x,ball.y,ball.radius*1.6);
+    g.addColorStop(0,'rgba(255,215,0,0.20)');
+    g.addColorStop(1,'rgba(255,215,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(ball.x,ball.y,ball.radius*1.6,0,Math.PI*2); ctx.fill();
+  }
+
+  for(let i=particles.length-1;i>=0;i--){
     const p = particles[i];
-    p.angle += p.spin;
-    p.x += p.vx + Math.cos(p.angle) * 1.2;   // spiral
-    p.y += p.vy + Math.sin(p.angle) * 1.2;
     p.life -= p.decay;
-    if(p.life <= 0){ particles.splice(i,1); continue; }
-    const twinkle = 0.6 + 0.4 * Math.sin(Date.now()/90 + p.angle*5);
-    ctx.globalAlpha = p.life * twinkle;
-    ctx.fillStyle = p.colour;
-    ctx.shadowBlur = 12;                      // glow
-    ctx.shadowColor = p.colour;
+    if(p.life<=0){ particles.splice(i,1); continue; }
+    let x, y;
+    if(p.mode==='ball'){
+      p.angle += p.orbit;
+      p.wobble += 0.05;
+      const r = p.frac * ball.radius;
+      x = ball.x + Math.cos(p.angle)*r;
+      y = ball.y + Math.sin(p.angle)*r*0.85 + Math.sin(p.wobble)*3;
+    } else {
+      p.x += p.vx; p.y += p.vy;
+      x = p.x; y = p.y;
+    }
+    const twinkle = p.glint ? 0.4+0.6*Math.abs(Math.sin(Date.now()/160+p.tw))
+                            : 0.75+0.25*Math.sin(Date.now()/300+p.tw);
+    ctx.globalAlpha = Math.min(1, p.life*1.4) * twinkle;
+    ctx.fillStyle = p.glint ? GLINT : p.colour;
+    ctx.shadowBlur = p.glint ? 16 : 7;
+    ctx.shadowColor = '#ffd700';
     ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+    ctx.arc(x, y, p.glint ? p.size*1.7 : p.size, 0, Math.PI*2);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
+  ctx.shadowBlur = 0;
   requestAnimationFrame(draw);
 }
 draw();
 
+function analyse(hand){
+  const wrist = hand[0];
+  const handSize = dist(wrist, hand[9]) || 0.001;
+  const pinchDist = dist(hand[4], hand[8]) / handSize;
+  const indexOut = dist(hand[8], wrist) / dist(hand[5], wrist);
+  const tips=[8,12,16,20], knuckles=[5,9,13,17];
+  let curl = 0;
+  for(let i=0;i<4;i++) curl += dist(hand[tips[i]],wrist)/dist(hand[knuckles[i]],wrist);
+  curl /= 4;
+  const palmPts=[0,5,9,13,17];
+  const palm = { x:0, y:0 };
+  for(const i of palmPts){ palm.x+=hand[i].x; palm.y+=hand[i].y; }
+  palm.x/=palmPts.length; palm.y/=palmPts.length;
+  return {
+    pinch: pinchDist < 0.35 && indexOut > 1.15,
+    pinchPoint: { x:(hand[4].x+hand[8].x)/2, y:(hand[4].y+hand[8].y)/2 },
+    curl, palm, handSize
+  };
+}
+
 const hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
-hands.setOptions({ maxNumHands: 2, modelComplexity: 1,
-                   minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+hands.setOptions({ maxNumHands:2, modelComplexity:1,
+                   minDetectionConfidence:0.6, minTrackingConfidence:0.6 });
+
 hands.onResults(results => {
-  if(results.multiHandLandmarks){
-    for(const hand of results.multiHandLandmarks){
-      const tip = hand[8];              // index fingertip (try 4 = thumb, 12 = middle)
-      spawn((1 - tip.x) * W, tip.y * H); // mirrored to match the video
+  const found = (results.multiHandLandmarks || []).map(analyse);
+  ball.active = false;
+  let writing = false;
+
+  // two hands cupping together -> ball between the palms
+  if(found.length===2 && !found[0].pinch && !found[1].pinch){
+    const d = dist(found[0].palm, found[1].palm);
+    const cupped = h => h.curl > 1.12 && h.curl < 1.6;
+    if(d < 0.5 && cupped(found[0]) && cupped(found[1])){
+      const mid = { x:(found[0].palm.x+found[1].palm.x)/2,
+                    y:(found[0].palm.y+found[1].palm.y)/2 };
+      const s = toScreen(mid);
+      ball.x = s.x; ball.y = s.y;
+      ball.radius = Math.max(45, Math.min(120, d*W*0.45));
+      ball.active = true;
+      spawnBall();
     }
   }
+
+  for(const h of found){
+    if(h.pinch){
+      // pinch = write your name in dust
+      writing = true;
+      const s = toScreen(h.pinchPoint);
+      if(lastWrite){
+        const steps = Math.max(1, Math.floor(Math.hypot(s.x-lastWrite.x, s.y-lastWrite.y)/3));
+        for(let i=0;i<=steps;i++)
+          spawnWrite(lastWrite.x+(s.x-lastWrite.x)*i/steps,
+                     lastWrite.y+(s.y-lastWrite.y)*i/steps);
+      } else spawnWrite(s.x, s.y);
+      lastWrite = s;
+    } else if(!ball.active && h.curl > 1.15 && h.curl < 1.55){
+      // one cupped hand -> little ball hovering over the palm
+      const s = toScreen(h.palm);
+      ball.x = s.x; ball.y = s.y - h.handSize*H*0.7;
+      ball.radius = 55;
+      ball.active = true;
+      spawnBall();
+    }
+    // fist or open hand -> nothing. as requested.
+  }
+  if(!writing) lastWrite = null;
 });
 
 const camera = new Camera(video, {
   onFrame: async () => { await hands.send({ image: video }); },
-  width: 1280, height: 720
+  width:1280, height:720
 });
 camera.start();
 </script>

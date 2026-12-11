@@ -13,7 +13,7 @@
 <body>
 <video id="cam" playsinline></video>
 <canvas id="dust"></canvas>
-<div id="msg">pinch your fingers to write ✨ cup your hands to form a ball</div>
+<div id="msg">pinch to write ✨ round your hands for a ball, push to shoot it</div>
 
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
@@ -29,8 +29,11 @@ addEventListener('resize', resize); resize();
 const COLOURS = ['#ffd700','#ffdf6b','#fff3b0','#f9c74f','#ffe98a'];
 const GLINT = '#fffbe6';
 const particles = [];
-const ball = { x:0, y:0, radius:70, active:false };
-let lastWrite = null;
+const ball = { x:0, y:0, radius:80, active:false, held:0 };
+const shot = { active:false, x:0, y:0, vx:0, vy:0, radius:80, t:0 };
+const lastWrite = {};        // one trail per hand
+let sizeHistory = [];        // for detecting the push-to-shoot
+let ballCooldownUntil = 0;
 
 function pick(){ return COLOURS[Math.floor(Math.random()*COLOURS.length)]; }
 function dist(a,b){ return Math.hypot(a.x-b.x, a.y-b.y); }
@@ -47,17 +50,30 @@ function spawnWrite(x, y){
   });
 }
 
-// ball dust: thick powdered swirl with tangled-lantern glints
+// ball dust: big, thick, powdered swirl with tangled-lantern glints
 function spawnBall(){
-  for(let i=0;i<14;i++){
+  for(let i=0;i<18;i++){
     particles.push({
       mode:'ball',
       angle:Math.random()*Math.PI*2,
       frac:Math.sqrt(Math.random()),
       orbit:0.02+Math.random()*0.05,
       wobble:Math.random()*Math.PI*2,
-      life:1, decay:0.008+Math.random()*0.012,
+      life:1, decay:0.006+Math.random()*0.01,
       size:0.6+Math.random()*1.4, glint:Math.random()<0.09, colour:pick(),
+      tw:Math.random()*Math.PI*2
+    });
+  }
+}
+
+function burst(x, y){
+  for(let i=0;i<170;i++){
+    const a = Math.random()*Math.PI*2, sp = 1+Math.random()*5;
+    particles.push({
+      mode:'burst', x, y,
+      vx:Math.cos(a)*sp, vy:Math.sin(a)*sp-1,
+      life:1, decay:0.008+Math.random()*0.01,
+      size:0.7+Math.random()*1.6, glint:Math.random()<0.25, colour:pick(),
       tw:Math.random()*Math.PI*2
     });
   }
@@ -66,12 +82,29 @@ function spawnBall(){
 function draw(){
   ctx.clearRect(0,0,W,H);
 
-  if(ball.active){
-    const g = ctx.createRadialGradient(ball.x,ball.y,0,ball.x,ball.y,ball.radius*1.6);
+  // the shot ball flies up, trailing dust, then bursts
+  if(shot.active){
+    shot.t++;
+    shot.x += shot.vx; shot.y += shot.vy; shot.vy -= 0.25;
+    for(let i=0;i<5;i++)
+      spawnWrite(shot.x+(Math.random()-0.5)*shot.radius*1.2,
+                 shot.y+(Math.random()-0.5)*shot.radius*1.2);
+    if(shot.t>50 || shot.y<50){
+      burst(shot.x, Math.max(shot.y, 60));
+      shot.active = false;
+    }
+  }
+
+  const centre = shot.active ? shot : ball;
+  const centreR = shot.active ? shot.radius
+    : ball.radius * (1 + Math.min(0.3, ball.held/240)); // charges up while held
+
+  if(ball.active || shot.active){
+    const g = ctx.createRadialGradient(centre.x,centre.y,0,centre.x,centre.y,centreR*1.6);
     g.addColorStop(0,'rgba(255,215,0,0.20)');
     g.addColorStop(1,'rgba(255,215,0,0)');
     ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(ball.x,ball.y,ball.radius*1.6,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(centre.x,centre.y,centreR*1.6,0,Math.PI*2); ctx.fill();
   }
 
   for(let i=particles.length-1;i>=0;i--){
@@ -82,9 +115,13 @@ function draw(){
     if(p.mode==='ball'){
       p.angle += p.orbit;
       p.wobble += 0.05;
-      const r = p.frac * ball.radius;
-      x = ball.x + Math.cos(p.angle)*r;
-      y = ball.y + Math.sin(p.angle)*r*0.85 + Math.sin(p.wobble)*3;
+      const r = p.frac * centreR;
+      x = centre.x + Math.cos(p.angle)*r;
+      y = centre.y + Math.sin(p.angle)*r*0.85 + Math.sin(p.wobble)*3;
+    } else if(p.mode==='burst'){
+      p.x += p.vx; p.y += p.vy;
+      p.vx *= 0.98; p.vy = p.vy*0.98 + 0.03;
+      x = p.x; y = p.y;
     } else {
       p.x += p.vx; p.y += p.vy;
       x = p.x; y = p.y;
@@ -130,48 +167,81 @@ hands.setOptions({ maxNumHands:2, modelComplexity:1,
                    minDetectionConfidence:0.6, minTrackingConfidence:0.6 });
 
 hands.onResults(results => {
-  const found = (results.multiHandLandmarks || []).map(analyse);
+  const landmarks = results.multiHandLandmarks || [];
+  const handed = results.multiHandedness || [];
+  const found = landmarks.map((lm,i) => ({ ...analyse(lm),
+    label: (handed[i] && handed[i].label) || ('hand'+i) }));
+  const now = performance.now();
+  const wasActive = ball.active;
   ball.active = false;
-  let writing = false;
+  const writing = new Set();
 
-  // two hands cupping together -> ball between the palms
-  if(found.length===2 && !found[0].pinch && !found[1].pinch){
+  // two hands rounding together -> big ball in the middle, following your hands
+  if(found.length===2 && !found[0].pinch && !found[1].pinch
+     && !shot.active && now > ballCooldownUntil){
     const d = dist(found[0].palm, found[1].palm);
-    const cupped = h => h.curl > 1.12 && h.curl < 1.6;
-    if(d < 0.5 && cupped(found[0]) && cupped(found[1])){
-      const mid = { x:(found[0].palm.x+found[1].palm.x)/2,
-                    y:(found[0].palm.y+found[1].palm.y)/2 };
-      const s = toScreen(mid);
-      ball.x = s.x; ball.y = s.y;
-      ball.radius = Math.max(45, Math.min(120, d*W*0.45));
+    const notFist = h => h.curl > 1.08;
+    if(d < 0.55 && notFist(found[0]) && notFist(found[1])){
+      const s = toScreen({ x:(found[0].palm.x+found[1].palm.x)/2,
+                           y:(found[0].palm.y+found[1].palm.y)/2 });
+      if(!wasActive){ ball.x = s.x; ball.y = s.y; ball.held = 0; }
+      ball.x += (s.x-ball.x)*0.35;
+      ball.y += (s.y-ball.y)*0.35;
+      const targetR = Math.max(60, Math.min(150, d*W*0.5));
+      ball.radius += (targetR-ball.radius)*0.2;
       ball.active = true;
+      ball.held++;
       spawnBall();
     }
   }
 
+  // hold the ball, then push your hands at the camera (or thrust up) to shoot it
+  if(found.length===2){
+    const avgSize = (found[0].handSize+found[1].handSize)/2;
+    const midY = (found[0].palm.y+found[1].palm.y)/2;
+    sizeHistory.push({ t:now, size:avgSize, y:midY });
+    sizeHistory = sizeHistory.filter(h => now-h.t < 350);
+    if(ball.active && !shot.active && sizeHistory.length>2){
+      const old = sizeHistory[0];
+      if(avgSize > old.size*1.28 || midY < old.y-0.18){
+        shot.active = true; shot.t = 0;
+        shot.x = ball.x; shot.y = ball.y; shot.radius = ball.radius;
+        shot.vx = 0; shot.vy = -9;
+        ball.active = false;
+        ballCooldownUntil = now + 900;
+        sizeHistory = [];
+      }
+    }
+  } else sizeHistory = [];
+
   for(const h of found){
     if(h.pinch){
-      // pinch = write your name in dust
-      writing = true;
+      // pinch = write. both hands can do it, each with its own trail.
+      writing.add(h.label);
       const s = toScreen(h.pinchPoint);
-      if(lastWrite){
-        const steps = Math.max(1, Math.floor(Math.hypot(s.x-lastWrite.x, s.y-lastWrite.y)/3));
+      const last = lastWrite[h.label];
+      if(last){
+        const steps = Math.max(1, Math.floor(Math.hypot(s.x-last.x, s.y-last.y)/3));
         for(let i=0;i<=steps;i++)
-          spawnWrite(lastWrite.x+(s.x-lastWrite.x)*i/steps,
-                     lastWrite.y+(s.y-lastWrite.y)*i/steps);
+          spawnWrite(last.x+(s.x-last.x)*i/steps, last.y+(s.y-last.y)*i/steps);
       } else spawnWrite(s.x, s.y);
-      lastWrite = s;
-    } else if(!ball.active && h.curl > 1.15 && h.curl < 1.55){
+      lastWrite[h.label] = s;
+    } else if(!ball.active && !shot.active && now > ballCooldownUntil
+              && h.curl > 1.15 && h.curl < 1.55){
       // one cupped hand -> little ball hovering over the palm
       const s = toScreen(h.palm);
+      if(!wasActive){ ball.held = 0; }
       ball.x = s.x; ball.y = s.y - h.handSize*H*0.7;
-      ball.radius = 55;
+      ball.radius = 60;
       ball.active = true;
+      ball.held++;
       spawnBall();
     }
     // fist or open hand -> nothing. as requested.
   }
-  if(!writing) lastWrite = null;
+  // un-pinch = cut the trail
+  for(const label of Object.keys(lastWrite))
+    if(!writing.has(label)) delete lastWrite[label];
 });
 
 const camera = new Camera(video, {

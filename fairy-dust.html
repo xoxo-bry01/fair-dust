@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>fairy dust ✨</title>
+<style>
+  body { margin:0; overflow:hidden; background:#0b0620; }
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); opacity:0.35; }
+  #dust { position:fixed; inset:0; }
+  #msg { position:fixed; bottom:20px; width:100%; text-align:center; color:#ffd9f2; font-family:sans-serif; }
+</style>
+</head>
+<body>
+<video id="cam" playsinline></video>
+<canvas id="dust"></canvas>
+<div id="msg">allow your camera, then wave your hand ✨</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script>
+const video = document.getElementById('cam');
+const canvas = document.getElementById('dust');
+const ctx = canvas.getContext('2d');
+let W, H;
+function resize(){ W = canvas.width = innerWidth; H = canvas.height = innerHeight; }
+addEventListener('resize', resize); resize();
+
+const particles = [];
+const COLOURS = ['#ffd700','#ffb6e1','#ffffff','#c9a7ff','#ffe9a8']; // <-- tweak me!
+
+function spawn(x, y){
+  for(let i = 0; i < 6; i++){            // more = more dust
+    particles.push({
+      x, y,
+      vx: (Math.random()-0.5) * 2,
+      vy: (Math.random()-0.5) * 2 - 0.6, // drifts upwards
+      life: 1,
+      decay: 0.008 + Math.random()*0.012,
+      size: 1.5 + Math.random()*3,
+      colour: COLOURS[Math.floor(Math.random()*COLOURS.length)],
+      angle: Math.random()*Math.PI*2,
+      spin: 0.05 + Math.random()*0.1     // spiral speed
+    });
+  }
+}
+
+function draw(){
+  ctx.clearRect(0, 0, W, H);
+  for(let i = particles.length-1; i >= 0; i--){
+    const p = particles[i];
+    p.angle += p.spin;
+    p.x += p.vx + Math.cos(p.angle) * 1.2;   // spiral
+    p.y += p.vy + Math.sin(p.angle) * 1.2;
+    p.life -= p.decay;
+    if(p.life <= 0){ particles.splice(i,1); continue; }
+    const twinkle = 0.6 + 0.4 * Math.sin(Date.now()/90 + p.angle*5);
+    ctx.globalAlpha = p.life * twinkle;
+    ctx.fillStyle = p.colour;
+    ctx.shadowBlur = 12;                      // glow
+    ctx.shadowColor = p.colour;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  requestAnimationFrame(draw);
+}
+draw();
+
+const hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+hands.setOptions({ maxNumHands: 2, modelComplexity: 1,
+                   minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+hands.onResults(results => {
+  if(results.multiHandLandmarks){
+    for(const hand of results.multiHandLandmarks){
+      const tip = hand[8];              // index fingertip (try 4 = thumb, 12 = middle)
+      spawn((1 - tip.x) * W, tip.y * H); // mirrored to match the video
+    }
+  }
+});
+
+const camera = new Camera(video, {
+  onFrame: async () => { await hands.send({ image: video }); },
+  width: 1280, height: 720
+});
+camera.start();
+</script>
+</body>
+</html>
